@@ -115,6 +115,34 @@ def test_openrouter_and_compatible(mock, monkeypatch):
     assert "authorization" not in seen[1].headers
 
 
+def test_openrouter_turns_reasoning_on_when_the_model_requires_it(mock, monkeypatch):
+    calls = []
+
+    def answer(r):
+        calls.append(json.loads(r.content))
+        if len(calls) == 1:
+            return httpx.Response(
+                400, json={"error": {"message": "Reasoning is mandatory for this endpoint and cannot be disabled."}}
+            )
+        return sse([{"choices": [{"delta": {"content": "wait 5\n"}}]}])
+
+    mock(answer)
+    p = get_provider("openrouter:anthropic/claude-sonnet-5.5", cfg_with(monkeypatch, OPENROUTER_API_KEY="o"))
+    assert "".join(collect(p)) == "wait 5\n"
+    assert calls[0]["reasoning"] == {"enabled": False}
+    assert calls[1]["reasoning"] == {"effort": "low", "exclude": True}
+    collect(p)  # the next turn asks with reasoning on straight away
+    assert len(calls) == 3 and calls[2]["reasoning"] == {"effort": "low", "exclude": True}
+
+
+def test_openrouter_other_errors_are_not_retried(mock, monkeypatch):
+    seen = mock(lambda r: httpx.Response(400, json={"error": {"message": "bad image"}}))
+    p = get_provider("openrouter:x/y", cfg_with(monkeypatch, OPENROUTER_API_KEY="o"))
+    with pytest.raises(ProviderError, match="bad image"):
+        collect(p)
+    assert len(seen) == 1
+
+
 def test_deepseek_stream(mock, monkeypatch):
     seen = mock(
         lambda r: sse(
